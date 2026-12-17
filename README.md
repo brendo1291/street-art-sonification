@@ -17,6 +17,7 @@ Street Art Sonification is a local, interactive artwork explorer. It divides a s
 - Scan forward, in reverse, round trip, or through custom ranges. Set a duration from 5 seconds to 10 minutes.
 - Seek to a bar line or draw a new range during playback.
 - Adjust the overall volume, individual FM patches, and effects.
+- Create custom mappings between visual features and sound parameters in **Sound Design**.
 - Save and reopen an artwork session with its instrument and scan settings.
 - Open the in-page **Interaction logic** guide to see the current mappings.
 
@@ -90,6 +91,17 @@ Fully transparent vertical strips between detected artwork panels can be removed
 New sessions suggest a **00:30** scan. Click **Start** in Scan or move onto the artwork in Mouse / Eye Tracking. Some browsers need a click on the artwork to enable audio. **Output volume** controls the overall level, and **FM Instruments** controls the sound of each instrument. The stereo mix uses the browser’s built-in compressor before the volume and fade controls.
 
 The [local mix review](http://127.0.0.1:8765/static/mix-review.html) plays complete scan recordings with a fader for each instrument. **Save mix** applies the nine levels to the artwork player in the same browser. **Download mix** exports the levels as JSON.
+
+### Create custom sound mappings
+
+1. Open **Sound Design** in the performance interface.
+2. Enable custom mappings.
+3. Select a visual feature as the source and a sound parameter as the destination.
+4. Adjust the mapping amount to control how strongly the visual feature affects the sound.
+5. Select **Add mapping** to create another mapping, or remove a mapping you no longer want to use.
+6. Explore the artwork to hear the effect of the selected mappings. Disable custom mappings to return to the original sound controls.
+
+Multiple mappings can be used together, allowing one visual feature to control several sound parameters or several visual features to influence the same parameter.
 
 ### Record multitrack audio
 
@@ -362,6 +374,8 @@ More technical notes are available in [`WEB_DEMO.md`](WEB_DEMO.md) and [`INTERAC
 - [SIREN — Sonification Interface for REmapping Nature](https://github.com/Kizjkre/siren) informed the longer-term direction for editable mappings, session saving, and rendered audio export.
 - [Hue Scanner](https://github.com/aumritam/image_color_slider) informed the use of local colour statistics in scan and pointer interaction.
 - [Colour Eye Tracking](https://github.com/aumritam/color_eye_tracking) informed the switch to WebGazer, artwork-relative calibration, click-to-correct interaction, circular gaze sampling, and adjustable friction.
+
+The custom **Sound Design** interface extends the SIREN-inspired approach by allowing users to edit visual-to-audio mappings directly in the artwork player.
 
 These repositories are acknowledged as design references. Their source code was not copied into this project because no explicit licence file was visible when reviewed; the related interaction ideas were implemented independently in the existing architecture.
 
