@@ -896,6 +896,8 @@ function eventTimbre(visual) {
     saturation: Number(visual.saturation || 0),
     hue: Number(visual.hue || 0),
     texture: Number(visual.texture || 0),
+    rawTexture: visual.rawTexture,
+    contrast: visual.contrast ?? visual.effectColor?.contrast,
   };
 }
 
@@ -1261,7 +1263,8 @@ function activeMusicVoices(scanning, region, scanRegions, pointerVisual = null, 
   return sources.map((entry) => {
     const mix = clampUnit(entry.intensity, 1);
     const eventSpeed = preview ? 0 : (scanning ? entry.intensity : state.pointer.speed);
-    const visual = entry.visual || fallbackRegionVisual(entry.region);
+    const visual = (exploring && entry.region.id === region?.id ? pointerVisual : null)
+      || entry.visual || fallbackRegionVisual(entry.region);
     const cutoff = entry.scanCutoffHz ?? visual.scanCutoffHz;
     const effectColor = preview ? null : scanning ? entry.effectColor
       : entry.region === region ? pointerVisual?.effectColor ?? visual.effectColor : null;
@@ -1285,6 +1288,9 @@ function activeMusicVoices(scanning, region, scanRegions, pointerVisual = null, 
       window: entry.window,
       windows: entry.windows,
       ...event,
+      timbre: eventTimbre(visual),
+      mappingInput: { scanning, speed: eventSpeed },
+      mappingVisual: eventTimbre(visual),
       controls: {
         ...performanceControls(entry.region, visual, entry.x, eventSpeed, mix, event.accent, effectColor),
         ...(cutoff !== undefined && { scanCutoffHz: cutoff }),
@@ -1599,6 +1605,17 @@ function rgbToHsv(red, green, blue) {
   return { hue, saturation: max ? delta / max : 0, value: max };
 }
 
+function visualContrast(values) {
+  if (!values.length) return 0;
+  values.sort((a, b) => a - b);
+  const percentile = fraction => {
+    const position = (values.length - 1) * fraction;
+    const lower = Math.floor(position);
+    return values[lower] + (values[Math.ceil(position)] - values[lower]) * (position - lower);
+  };
+  return percentile(.9) - percentile(.1);
+}
+
 function colorForEffects(rgb, values) {
   const hsv = rgbToHsv(...rgb);
   if (hsv.saturation < .12 || Math.max(...rgb) - Math.min(...rgb) < 15) return null;
@@ -1710,8 +1727,10 @@ function sampleVisualAt(nx, ny, region) {
     saturation: hsv.saturation,
     brightness,
     texture: Math.min(1, contrast * 4.5),
+    rawTexture: contrast * 255,
     edgeDensity: Math.min(1, edgeTotal / reds.length / 32),
     colorRgb: [red, green, blue],
+    contrast: visualContrast(values),
     effectColor: colorForEffects([red, green, blue], values),
   };
   state.pointer.sampleCache = { pixels, region, x: centerX, y: centerY, rx, ry, visual };
@@ -1734,6 +1753,7 @@ function buildScanProfile(hitData, width, height, imagePixels, fineDetail = fals
     let redTotal = 0;
     let greenTotal = 0;
     let blueTotal = 0;
+    const contrastValues = [];
     let brightnessTotal = 0;
     let saturationTotal = 0;
     let hueCos = 0;
@@ -1761,6 +1781,7 @@ function buildScanProfile(hitData, width, height, imagePixels, fineDetail = fals
             edgeSamples++;
           }
           previousBrightness = brightness;
+          contrastValues.push(hsv.value);
           const colorWeight = hsv.saturation * (.35 + hsv.value * .65);
           redTotal += red;
           greenTotal += green;
@@ -1785,6 +1806,7 @@ function buildScanProfile(hitData, width, height, imagePixels, fineDetail = fals
       centroidY: insideCount ? yTotal / insideCount / height : .5,
       texture: Math.min(1, .24 * Math.min(1, transitions / 22)
         + .76 * Math.min(1, localEdges / Math.max(1, edgeSamples) * 5.5)),
+      contrast: visualContrast(contrastValues),
       brightness: brightnessTotal / divisor,
       saturation: saturationTotal / divisor,
       hueCos: hueWeight ? hueCos / hueWeight : 1,
@@ -2041,8 +2063,7 @@ function renderRegionList() {
     button.append(document.createElement("i"), description);
     button.title = regionScanTitle(region);
     button.addEventListener("click", () => {
-      if (usesPointerPlayback() && !state.eye.active) void focusMouseRegion(region);
-      else void previewRegion(region);
+      void previewRegion(region);
     });
     if (COMPOSITION) {
       const card = document.createElement("div");
@@ -2239,6 +2260,7 @@ function scanProfileAt(region, nx) {
     coverage: a.coverage + (b.coverage - a.coverage) * mix,
     centroidY: a.centroidY + (b.centroidY - a.centroidY) * mix,
     texture: a.texture + (b.texture - a.texture) * mix,
+    contrast: (a.contrast ?? 0) + ((b.contrast ?? 0) - (a.contrast ?? 0)) * mix,
     brightness: a.brightness + (b.brightness - a.brightness) * mix,
     saturation: a.saturation + (b.saturation - a.saturation) * mix,
     hue: ((Math.atan2(hueSin, hueCos) / (Math.PI * 2)) + 1) % 1,
@@ -2834,7 +2856,7 @@ function performanceFrame(now = performance.now()) {
   const preview = state.regionPreview?.item;
   const scanning = !usesPointerPlayback();
   const pointerVisual = !preview && !scanning && region
-    ? sampleVisualAt(state.pointer.nx, state.pointer.ny, region)
+    ? (state.pointer.pinnedRegion === region ? regionPeakSample(region) : sampleVisualAt(state.pointer.nx, state.pointer.ny, region))
     : null;
   const x = preview?.x ?? (scanning ? state.scan.position : state.pointer.nx);
   const y = preview?.centroidY ?? (scanning ? (state.scan.regions[0]?.centroidY ?? .5) : state.pointer.ny);
@@ -2855,10 +2877,15 @@ function performanceFrame(now = performance.now()) {
 
 function updatePerformance(force = false) {
   const now = performance.now();
-  if (!force && now - state.lastPerformanceAt < 45) return;
+  if (!force && now - state.lastPerformanceAt < 33) return;
   state.lastPerformanceAt = now;
   if (usesPointerPlayback() && !state.regionPreview) updatePointerPlayback(now);
   const frame = performanceFrame(now);
+  matrixEvents = frame.activeVoices;
+  refreshMappingMetersThrottled(now);
+  frame.activeVoices = frame.activeVoices.map(applySoundMappings);
+  frame.voiceControls = frame.voiceControls.map(applySoundMappings);
+  frame.scheduledEvents = frame.scheduledEvents.map(applySoundMappings);
   if (frame.preview || frame.scanning) {
     soundEngine.updateScan(
       frame.preview ? [frame.preview] : frame.scanRegions,
@@ -2880,7 +2907,7 @@ function updatePerformance(force = false) {
   $("#yValue").textContent = frame.y.toFixed(3);
   $("#speedValue").textContent = frame.speed.toFixed(2);
   $("#edgeValue").textContent = frame.edge.toFixed(2);
-  renderAutomaticControls(frame.activeVoices, now, force);
+  renderAutomaticControls(frame.activeVoices, now);
 }
 
 class SoundEngine {
@@ -2927,7 +2954,7 @@ class SoundEngine {
   setOutputLevel(value) {
     this.outputLevel = Math.max(0, Math.min(1, value));
     // Adjust listening volume after compression to preserve the mix dynamics.
-    const gain = this.outputLevel * MASTER_OUTPUT_GAIN;
+    const gain = this.outputLevel * MASTER_OUTPUT_GAIN * customOutputGain();
     if (this.context) {
       this.masterGain?.gain.setTargetAtTime(gain, this.context.currentTime, .025);
       this.multitrackGates?.master.gain.setTargetAtTime(gain, this.context.currentTime, .025);
@@ -3032,7 +3059,7 @@ class SoundEngine {
     this.gain.gain.value = 0;
     this.panner = this.context.createStereoPanner();
     this.masterGain = this.context.createGain();
-    this.masterGain.gain.value = this.outputLevel * MASTER_OUTPUT_GAIN;
+    this.masterGain.gain.value = this.outputLevel * MASTER_OUTPUT_GAIN * customOutputGain();
     this.compressor = this.context.createDynamicsCompressor();
     this.compressor.threshold.value = -12;
     this.compressor.knee.value = 10;
@@ -3057,7 +3084,7 @@ class SoundEngine {
     wetFilter.type = "highpass";
     wetFilter.frequency.value = 190;
     await withAudioTimeout(
-      context.audioWorklet.addModule("/static/fm-worklet.js?v=shared-fm1"),
+      context.audioWorklet.addModule("/static/fm-worklet.js?v=native-matrix14"),
       2000,
       "The browser sound engine did not load in time",
     );
@@ -3069,6 +3096,12 @@ class SoundEngine {
       outputChannelCount: Array(outputCount).fill(2),
       processorOptions: { stemRoles },
     });
+    this.fmNode.port.addEventListener("message", event => {
+      if (event.data?.type !== "mapping-readouts") return;
+      nativeMappingReadouts = new Map(event.data.regions.map(r => [r.id, r]));
+      refreshMappingMetersThrottled(performance.now());
+    });
+    this.fmNode.port.start();
     this.syncPerformancePatches();
     this.fmNode.connect(this.musicBus);
     this.musicBus.connect(this.compressor);
@@ -4474,10 +4507,13 @@ function updatePointerPlayback(now) {
   const delta = Math.min(.12, (now - pointer.lastMixAt) / 1000);
   pointer.lastMixAt = now;
   const focused = state.activeRegion;
+  const fastMouseMapping = !eye.active && soundMappingConfig.enabled && soundMappingConfig.mappings.some(m => m.enabled !== false);
+  const openSeconds = fastMouseMapping ? .12 : EYE_FILTER_OPEN_SECONDS;
+  const closeSeconds = fastMouseMapping ? .22 : EYE_FILTER_CLOSE_SECONDS;
   for (const item of pointer.regions) {
     item.focus = item.region === focused
-      ? Math.min(1, item.focus + delta / EYE_FILTER_OPEN_SECONDS)
-      : Math.max(0, item.focus - delta / EYE_FILTER_CLOSE_SECONDS);
+      ? Math.min(1, item.focus + delta / openSeconds)
+      : Math.max(0, item.focus - delta / closeSeconds);
     const opening = item.focus * item.focus * (3 - 2 * item.focus);
     item.scanCutoffHz = backingCutoffHz(opening);
   }
@@ -5893,6 +5929,376 @@ window.addEventListener("resize", () => {
   drawCanvas();
 });
 window.visualViewport?.addEventListener("resize", refreshCalibrationLayout);
+const soundMappingList = $("#soundMappingList");
+const soundMappingsEnabled = $("#soundMappingsEnabled");
+const soundMappingStatus = $("#soundMappingStatus");
+const soundMappingMessage = $("#soundMappingMessage");
+const DEFAULT_SOUND_MAPPING_CONFIG = {
+  enabled: false,
+  gainPercent: 100,
+  mappings: [
+    {
+      source: "brightness",
+      target: "brightness",
+      inverted: false,
+      enabled: true,
+    },
+  ],
+};
+
+function loadSoundMappingConfig() {
+  try {
+    const saved = JSON.parse(
+      localStorage.getItem("streetart:sound-mappings") || "null"
+    );
+
+    if (saved && Array.isArray(saved.mappings)) {
+      return {
+        enabled: saved.enabled === true,
+        gainPercent: Number.isFinite(saved.gainPercent) ? Math.max(0, Math.min(100, saved.gainPercent)) : Number.isFinite(saved.gainDb) ? Math.round(100 * 10 ** (Math.max(-60, Math.min(0, saved.gainDb)) / 20)) : 100,
+        mappings: saved.mappings.filter(m => m && ["brightness", "texture", "saturation", "hue", "contrast"].includes(m.source) && ["brightness", "movement", "attack", "release", "pan", "reverb", "tremolo"].includes(m.target)).map(({source, target, enabled, inverted}) => ({source, target, enabled: enabled !== false, inverted: inverted === true})),
+      };
+    }
+  } catch (_) {}
+
+  return structuredClone(DEFAULT_SOUND_MAPPING_CONFIG);
+}
+
+let soundMappingConfig = loadSoundMappingConfig();
+function customOutputGain() {
+  return soundMappingConfig.enabled ? soundMappingConfig.gainPercent / 100 : 1;
+}
+const mappingGainInput = $("#soundMappingGain");
+const refreshMappingGain = addRotaryControl(mappingGainInput, $("#soundMappingGainValue"), "%");
+mappingGainInput.addEventListener("input", () => {
+  soundMappingConfig.gainPercent = Number(mappingGainInput.value);
+  soundEngine.setOutputLevel(soundEngine.outputLevel);
+  clearTimeout(mappingSaveTimer);
+  mappingSaveTimer = setTimeout(persistSoundMappingConfig, 180);
+});
+
+const SOUND_MAPPING_SOURCES = {
+  brightness: "Brightness",
+  texture: "Texture",
+  saturation: "Saturation",
+  hue: "Hue",
+  contrast: "Contrast",
+};
+
+const SOUND_MAPPING_TARGETS = {
+  brightness: "FM Brightness",
+  movement: "Vibrato",
+  attack: "Attack",
+  release: "Release",
+  pan: "Pan",
+  reverb: "Reverb",
+  tremolo: "Tremolo",
+};
+
+let mappingSaveTimer;
+function persistSoundMappingConfig() {
+  try {
+    localStorage.setItem(
+      "streetart:sound-mappings",
+      JSON.stringify(soundMappingConfig)
+    );
+    soundMappingMessage.textContent = "";
+  } catch (_) {
+    soundMappingMessage.textContent = "Could not save settings.";
+  }
+
+  }
+
+function saveSoundMappingConfig() {
+  clearTimeout(mappingSaveTimer);
+  mappingSaveTimer = setTimeout(persistSoundMappingConfig, 180);
+  soundEngine.setOutputLevel(soundEngine.outputLevel);
+  updateSoundMappingStatus();
+  refreshMappingMeters();
+  if (state.setupComplete && !state.analyzing) updatePerformance(Boolean(state.regionPreview?.item));
+}
+window.addEventListener("pagehide", () => {
+  if (mappingSaveTimer) { clearTimeout(mappingSaveTimer); persistSoundMappingConfig(); }
+});
+
+function updateSoundMappingStatus() {
+  mappingGainInput.disabled = !soundMappingConfig.enabled;
+  const active = soundMappingConfig.enabled
+    && soundMappingConfig.mappings.some((mapping) => mapping.enabled !== false);
+
+  soundMappingStatus.classList.toggle("active", active);
+  soundMappingStatus.classList.toggle("error", false);
+  soundMappingStatus.innerHTML = `<i></i> ${active ? "Active" : "Off"}`;
+}
+
+function createSoundMappingRow(mapping = {}) {
+  const row = document.createElement("div");
+  row.className = "sound-mapping-row";
+
+  const fields = document.createElement("div");
+  fields.className = "sound-mapping-fields";
+
+  const source = document.createElement("select");
+  Object.entries(SOUND_MAPPING_SOURCES).forEach(([value, label]) => {
+    source.add(new Option(label, value));
+  });
+  source.value = mapping.source || "brightness";
+
+  const target = document.createElement("select");
+  Object.entries(SOUND_MAPPING_TARGETS).forEach(([value, label]) => {
+    target.add(new Option(label, value));
+  });
+  target.value = mapping.target || "brightness";
+
+  const sourceLabel = document.createElement("label");
+  const sourceTitle = document.createElement("span");
+  sourceTitle.textContent = "SOURCE";
+  sourceLabel.append(sourceTitle, source);
+
+  const targetLabel = document.createElement("label");
+  const targetTitle = document.createElement("span");
+  targetTitle.textContent = "DESTINATION";
+  targetLabel.append(targetTitle, target);
+
+  fields.append(sourceLabel, targetLabel);
+
+  const invertLabel = document.createElement("label");
+  invertLabel.style.cssText = "grid-column:1/-1;display:flex;align-items:center;gap:8px;justify-content:flex-start";
+  const invert = document.createElement("input");
+  invert.type = "checkbox";
+  invert.checked = mapping.inverted === true;
+  invertLabel.append(invert, document.createTextNode("Invert mapping"));
+
+  const remove = document.createElement("button");
+  remove.type = "button";
+  remove.className = "sound-mapping-delete";
+  remove.textContent = "×";
+  remove.title = "Remove mapping";
+  remove.setAttribute("aria-label", "Remove mapping");
+
+  const enabled = mapping.enabled !== false;
+  row.classList.toggle("disabled", !enabled);
+
+  function updateConfig() {
+    const index = [...soundMappingList.children].indexOf(row);
+    if (index < 0) return;
+
+    soundMappingConfig.mappings[index] = {
+      source: source.value,
+      target: target.value,
+      inverted: invert.checked,
+      enabled: !row.classList.contains("disabled"),
+    };
+
+    saveSoundMappingConfig();
+  }
+
+  const meters = document.createElement("div");
+  meters.className = "matrix-readouts";
+  meters.innerHTML = `<div><span class="matrix-source-value">—</span><div class="matrix-meter"><i></i></div></div>
+    <div><span class="matrix-target-value">—</span><div class="matrix-meter destination"><i></i></div></div>
+    <small class="matrix-detail">Waiting for active region</small>`;
+  fields.append(meters);
+  const toggle = document.createElement("input");
+  toggle.type = "checkbox"; toggle.checked = enabled; toggle.title = "Enable mapping"; toggle.setAttribute("aria-label", "Enable mapping");
+  toggle.addEventListener("change", () => { row.classList.toggle("disabled", !toggle.checked); updateConfig(); });
+  const actions = document.createElement("div"); actions.className = "mapping-row-actions"; actions.append(toggle, remove);
+  row.append(fields, actions);
+  fields.append(invertLabel);
+
+  source.addEventListener("change", updateConfig);
+  target.addEventListener("change", updateConfig);
+  invert.addEventListener("change", updateConfig);
+
+  row.addEventListener("click", (event) => {
+    if (event.target === remove) return;
+  });
+
+  remove.addEventListener("click", () => {
+    const index = [...soundMappingList.children].indexOf(row);
+    if (index >= 0) soundMappingConfig.mappings.splice(index, 1);
+    row.remove();
+    saveSoundMappingConfig();
+  });
+
+  // Double-click the mapping row to enable/disable it.
+  row.addEventListener("dblclick", (event) => {
+    if (event.target.closest("select, input, button, .rotary-dial")) return;
+    row.classList.toggle("disabled");
+    toggle.checked = !row.classList.contains("disabled");
+    updateConfig();
+  });
+
+  return row;
+}
+
+function renderSoundMappings() {
+  soundMappingList.replaceChildren(
+    ...soundMappingConfig.mappings.map(createSoundMappingRow)
+  );
+
+  soundMappingsEnabled.checked = soundMappingConfig.enabled;
+  mappingGainInput.value = String(soundMappingConfig.gainPercent);
+  refreshMappingGain();
+  updateSoundMappingStatus();
+  refreshMappingMeters();
+}
+
+function mappingSourceValues(event) {
+  const visual = event.mappingVisual || event.timbre || {};
+  return {
+    brightness: clampUnit(visual.brightness, .5),
+    texture: clampUnit(visual.texture, .25),
+    saturation: clampUnit(visual.saturation, .35),
+    hue: clampUnit(visual.hue, 0),
+    contrast: clampUnit(visual.contrast, 0),
+  };
+}
+
+let nativeMappingReadouts = new Map();
+let matrixEvents = [];
+let matrixRegionId = "";
+let lastMappingDisplayAt = -Infinity;
+function refreshMappingMetersThrottled(now) {
+  if (now - lastMappingDisplayAt < 100) return;
+  lastMappingDisplayAt = now;
+  refreshMappingMeters();
+}
+function refreshMappingMeters() {
+  const selector = $("#soundMappingRegion");
+  const status = $("#soundMappingLiveStatus");
+  if (!selector || !status) return;
+  const ids = matrixEvents.map(e => e.regionId);
+  const focusedId = state.regionPreview?.region.id ?? (usesPointerPlayback() ? state.activeRegion?.id : null);
+  if (focusedId && ids.includes(focusedId)) matrixRegionId = focusedId;
+  else if (!ids.includes(matrixRegionId)) matrixRegionId = ids[0] || "";
+  if (selector.dataset.ids !== JSON.stringify(ids)) {
+    selector.replaceChildren(...matrixEvents.map(e => new Option(
+      `${state.regions.find(r => r.id === e.regionId)?.label || e.regionId} · ${e.instrument}`, e.regionId)));
+    selector.dataset.ids = JSON.stringify(ids);
+  }
+  selector.value = matrixRegionId;
+  selector.disabled = !ids.length;
+  const event = matrixEvents.find(e => e.regionId === matrixRegionId);
+  const web = true;
+  status.textContent = !event ? "No active region" : !web ? "MIDI mode · mapping bypassed" :
+    !soundMappingConfig.enabled ? "Bypassed" : "Live preview";
+  const mapped = event && web ? applySoundMappings(event) : event;
+  [...soundMappingList.children].forEach((row, i) => {
+    const m = soundMappingConfig.mappings[i];
+    const src = row.querySelector(".matrix-source-value");
+    const dst = row.querySelector(".matrix-target-value");
+    const detail = row.querySelector(".matrix-detail");
+    const bars = row.querySelectorAll(".matrix-meter i");
+    if (!event || !m) {
+      src.textContent = dst.textContent = "—"; detail.textContent = "Waiting for active region";
+      bars.forEach(b => b.style.width = "0%"); return;
+    }
+    const v = mappingSourceValues(event)[m.source] ?? 0;
+    const readControl = c => clampUnit(["reverb", "tremolo"].includes(m.target) ? c?.sends?.[m.target] : c?.[m.target], 0);
+    const base = readControl(event.controls);
+    const result = readControl(mapped.controls);
+    const pct = n => `${(n * 100).toFixed(1)}%`;
+    const sourceText = {
+      brightness: pct(v),
+      saturation: pct(v),
+      texture: pct(v),
+      hue: `${(v * 360).toFixed(1)}°`,
+      contrast: pct(v),
+    };
+    src.textContent = sourceText[m.source];
+    const drums = event.instrumentId === "drums";
+    const boundary = event.eventKind === "boundary";
+    const applied = soundMappingConfig.enabled && m.enabled !== false;
+    const actual = nativeMappingReadouts.get(event.regionId);
+    const unsupported = (["reverb", "tremolo"].includes(m.target) && !event.controls?.sends);
+    const values = actual ? {
+      brightness: `${Math.round(actual.cutoff).toLocaleString()} Hz`,
+      pan: Math.abs(actual.pan) < .005 ? "Center" : `${Math.round(Math.abs(actual.pan) * 100)}% ${actual.pan < 0 ? "L" : "R"}`,
+      reverb: Number.isFinite(actual.reverb) ? (actual.reverb > 0 ? `${(20 * Math.log10(actual.reverb)).toFixed(1)} dB` : "−∞ dB") : "Waiting for send",
+      tremolo: Number.isFinite(actual.tremolo) ? `${pct(actual.tremolo)} depth` : "Waiting for send",
+      movement: `${(1200 * Math.log2(1 + actual.vibrato / 12)).toFixed(2)} cents`,
+      attack: `${(actual.attack * 1000).toFixed(1)} ms`,
+      release: `${(actual.release * 1000).toFixed(1)} ms${actual.oneShot ? " decay" : ""}`,
+    } : {};
+    dst.textContent = boundary || !applied ? "Bypassed" : unsupported ? "—" :
+      values[m.target] ?? "Waiting for note";
+    detail.textContent = `Source ${v.toFixed(4)}${m.inverted ? " · Inverted" : ""} · Base ${base.toFixed(4)} → Final ${result.toFixed(4)}` +
+      (m.enabled === false ? " · Row off" : "");
+    bars[0].style.width = pct(v); bars[1].style.width = pct(result);
+  });
+}
+
+
+function applySoundMappings(event) {
+  if (!soundMappingConfig.enabled) return event;
+
+  const mappings = soundMappingConfig.mappings.filter(
+    (mapping) => mapping.enabled !== false
+  );
+
+  if (!mappings.length) return event;
+
+  const controls = { ...event.controls };
+  if (controls.sends) controls.sends = { ...controls.sends };
+  const visual = event.timbre || {};
+
+  const sourceValues = mappingSourceValues(event);
+
+  const grouped = new Map();
+
+  for (const mapping of mappings) {
+    if (!(mapping.source in SOUND_MAPPING_SOURCES) || !(mapping.source in sourceValues)) continue;
+    if (!(mapping.target in SOUND_MAPPING_TARGETS)) continue;
+
+
+    const group = grouped.get(mapping.target) || [];
+    group.push({
+      value: mapping.inverted ? 1 - sourceValues[mapping.source] : sourceValues[mapping.source],
+    });
+    grouped.set(mapping.target, group);
+  }
+
+  for (const [target, group] of grouped) {
+    // Average normalized inputs after optional inversion.
+    const mapped = group.reduce((sum, item) => sum + clampUnit(item.value, 0), 0) / group.length;
+    const destination = ["reverb", "tremolo"].includes(target) ? controls.sends : controls;
+    if (!destination) continue;
+    destination[target] = Number(clampUnit(mapped, 0).toFixed(4));
+  }
+  return { ...event, controls: { ...controls, customMappingTargets: [...grouped.keys()] } };
+}
+
+renderSoundMappings();
+$("#soundMappingRegion").addEventListener("change", event => {
+  matrixRegionId = event.target.value; refreshMappingMeters();
+});
+
+soundMappingsEnabled.addEventListener("change", () => {
+  soundMappingConfig.enabled = soundMappingsEnabled.checked;
+  saveSoundMappingConfig();
+});
+
+$("#addSoundMapping").addEventListener("click", () => {
+  const mapping = {
+    source: "brightness",
+    target: "brightness",
+    inverted: false,
+    enabled: true,
+  };
+
+  soundMappingConfig.mappings.push(mapping);
+  soundMappingList.append(createSoundMappingRow(mapping));
+  saveSoundMappingConfig();
+});
+
+$("#resetSoundMappings").addEventListener("click", () => {
+  soundMappingConfig = structuredClone(DEFAULT_SOUND_MAPPING_CONFIG);
+  renderSoundMappings();
+  saveSoundMappingConfig();
+});
+
+
 setupCollapsibleSections();
 restoreMusicSettings();
 setSetupVisible(true);
@@ -5907,5 +6313,8 @@ window.setInterval(() => {
   }
   if (!usesPointerPlayback() || !state.musicTimeline.running) return;
   if (!state.eye.active && performance.now() - state.pointer.lastTime > 70) state.pointer.speed *= .82;
-  updatePerformance(true);
-}, 50);
+  updatePerformance();
+}, 33);
+
+window.loadAnalysis = loadAnalysis;
+window.showModeSelection = showModeSelection;

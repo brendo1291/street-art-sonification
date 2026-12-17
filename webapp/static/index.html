@@ -7,7 +7,7 @@
   <meta name="description" content="Explore street art through responsive visual contours and sound.">
   <title>Street Art Sonification</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
-  <link rel="stylesheet" href="/static/styles.css?v=live-harmony1">
+  <link rel="stylesheet" href="/static/styles.css?v=native-matrix14">
 </head>
 <body class="setup-active">
   <section id="setupScreen" class="setup-screen" aria-label="Start a new sonification">
@@ -246,6 +246,43 @@
           <div id="liveHarmonyScan" class="live-harmony-scan" hidden>
             <p><span>Scan position</span><strong id="liveHarmonyPosition"></strong></p>
             <div class="live-harmony-track" aria-hidden="true"></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="control-section sound-design-section collapsible-section" data-collapsible>
+        <div class="section-heading inline collapsible-heading">
+          <div><h2>Sound Design</h2></div>
+          <div class="section-heading-actions">
+            <span id="soundMappingStatus" class="external-pill"><i></i> Off</span>
+          </div>
+        </div>
+      
+        <div class="collapsible-content">
+          <label class="external-enable">
+            <span>
+              <strong>Custom mappings</strong>
+            </span>
+            <input id="soundMappingsEnabled" type="checkbox" role="switch"
+                   aria-label="Enable custom sound mappings">
+            <i aria-hidden="true"></i>
+          </label>
+      
+          <div class="matrix-monitor"><label for="soundMappingRegion">MONITOR REGION</label>
+            <select id="soundMappingRegion" disabled></select>
+            <small id="soundMappingLiveStatus">No active region</small></div>
+          <div id="soundMappingList" class="sound-mapping-list"></div>
+      
+          <button id="addSoundMapping" class="add-mapping" type="button">
+            + Add sound mapping
+          </button>
+      
+          <div class="knob-grid" style="margin-top:12px">
+            <label><span>OUTPUT GAIN</span><input id="soundMappingGain" type="range" min="0" max="100" step="1" value="100" aria-label="Custom mapping output gain"><output id="soundMappingGainValue">100%</output></label>
+          </div>
+          <div class="sound-mapping-footer">
+            <small id="soundMappingMessage" role="status"></small>
+            <button id="resetSoundMappings" type="button">Reset</button>
           </div>
         </div>
       </section>
@@ -511,7 +548,7 @@
     import * as multitrack from "/static/multitrack-output.mjs?v=multitrack1";
     window.StreetArtComposition = composition;
     window.StreetArtStudio = { fm, fmBank, fmGains, scan, presets, multitrack };
-    await import("/static/app.js?v=shared-fm1");
+    await import("/static/app.js?v=native-matrix14");
     fetch("/runtime/mix-review/manifest.json", { method: "HEAD", cache: "no-store" })
       .then(response => { document.getElementById("mixReviewLink").hidden = !response.ok; })
       .catch(() => {});

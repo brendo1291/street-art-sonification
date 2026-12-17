@@ -131,9 +131,9 @@ function updatePitchedControls(voice) {
   const { patch, gemsBank: bank, brightness, saturation, texture, speed, chorus, harmonicIntensity } = voice;
   const controls = voice.pitchedControls ??= {};
   if (voice.role === "drums") {
-    controls.vibratoDepth = 0;
+    controls.vibratoDepth = voice.mappingTargets?.includes("movement") ? speed * .025 * bank.vibrato * bank.lfo1Depth : 0;
     controls.colourIndex = 1;
-    controls.cutoff = patch.cutoff[1] * bank.cutoff;
+    controls.cutoff = (voice.mappingTargets?.includes("brightness") ? patch.cutoff[0] + (patch.cutoff[1] - patch.cutoff[0]) * brightness ** 1.45 : patch.cutoff[1]) * bank.cutoff;
     controls.operatorDetune = 0;
     controls.drive = patch.drive * bank.drive;
     return;
@@ -608,6 +608,10 @@ function writeSends(outputs, index, left, right, sends, voice) {
     outputs[2][0][index] += left * sends.reverb;
     outputs[2][1][index] += right * sends.reverb;
   }
+  if ((voice.isKick || voice.role === "bass") && voice.mappingTargets?.includes("reverb")) {
+    outputs[2][0][index] += left * sends.reverb;
+    outputs[2][1][index] += right * sends.reverb;
+  }
   outputs[3][0][index] += left * sends.chorus;
   outputs[3][1][index] += right * sends.chorus;
 }
@@ -814,6 +818,15 @@ class StreetArtFMProcessor extends AudioWorkletProcessor {
       }
       return;
     }
+    const live = this.expression.get(String(message.regionId));
+    if (live && (live.customMappingTargets?.length || message.controls?.customMappingTargets?.length)) {
+      const controls = { ...message.controls };
+      for (const target of new Set([...(live.customMappingTargets || []), ...(message.controls?.customMappingTargets || [])])) {
+        if (Number.isFinite(live[target])) controls[target] = live[target];
+      }
+      controls.customMappingTargets = live.customMappingTargets || [];
+      message = { ...message, controls };
+    }
     this.addVoice(message, frame);
   }
 
@@ -940,6 +953,7 @@ class StreetArtFMProcessor extends AudioWorkletProcessor {
       pitchDropSteps,
       noiseLayer,
       hitDecay: patch.hitDecay || 0,
+      mappingTargets: controls.customMappingTargets || [],
       customOperators: Boolean(operatorEnvelopes?.some(Boolean) || fixedOperatorSteps?.some(Boolean)
         || pitchDropSteps || patch.operatorGain),
       beatSeconds,
@@ -1004,7 +1018,20 @@ class StreetArtFMProcessor extends AudioWorkletProcessor {
       patch.amp[2],
       clamp(patch.amp[3] * (.5 + voice.releaseControl * 1.75) * bank.release, .025, 2.5),
     ];
-    voice.endTime = voice.hitDecay ? Math.max(patch.amp[0] + 8 * voice.hitDecay, noiseLayer?.end ?? 0)
+    if (!boundary && voice.hitDecay) {
+      if (voice.mappingTargets.includes("attack")) voice.drumAttack = voice.ampSettings[0];
+      if (voice.mappingTargets.includes("release")) voice.hitDecay *= (.5 + voice.releaseControl * 1.75) * bank.release;
+      if (noiseLayer) {
+        if (voice.drumAttack !== undefined) noiseLayer.attack *= (.5 + voice.attackControl * 1.85) * bank.attack;
+        if (voice.mappingTargets.includes("release")) {
+          const scale = (.5 + voice.releaseControl * 1.75) * bank.release;
+          noiseLayer.rate /= scale; noiseLayer.secondRate /= scale; noiseLayer.thirdRate /= scale;
+        }
+        if (voice.mappingTargets.includes("attack") || voice.mappingTargets.includes("release"))
+          noiseLayer.end = Math.max(noiseLayer.second, noiseLayer.third) + noiseLayer.attack + 8 / noiseLayer.rate;
+      }
+    }
+    voice.endTime = voice.hitDecay ? Math.max((voice.drumAttack ?? patch.amp[0]) + 8 * voice.hitDecay, noiseLayer?.end ?? 0)
       : duration + voice.ampSettings[3];
     const angle = (voice.pan + 1) * Math.PI / 4;
     voice.panLeft = fastCos(angle);
@@ -1069,7 +1096,8 @@ class StreetArtFMProcessor extends AudioWorkletProcessor {
       // the spectrum, but no longer pushes upper operators far enough away
       // from their harmonic ratios to create a noise-like cluster.
       const hueWarp = index === 0 ? 1 : 1 + (voice.hue - .5) * .0025 * index;
-      const step = voice.fixedOperatorSteps?.[index] ?? phaseStep * patch.ratios[index] * hueWarp * (1 + alternating + vibrato);
+      const fixedStep = voice.fixedOperatorSteps?.[index];
+      const step = fixedStep != null ? fixedStep * (voice.mappingTargets?.includes("movement") ? 1 + vibrato : 1) : phaseStep * patch.ratios[index] * hueWarp * (1 + alternating + vibrato);
       const drop = pitchFall ? (voice.pitchDropSteps[index] ?? 0) * pitchFall : 0;
       const phase = voice.phases[index] + step + drop;
       voice.phases[index] = phase < TAU ? phase : phase % TAU;
@@ -1227,7 +1255,7 @@ class StreetArtFMProcessor extends AudioWorkletProcessor {
       return 0;
     }
     const amp = voice.hitDecay
-      ? oneShotEnvelope(time, patch.amp[0], 1 / voice.hitDecay)
+      ? oneShotEnvelope(time, voice.drumAttack ?? patch.amp[0], 1 / voice.hitDecay)
       : envelope(time, voice.duration, ampSettings);
     // At the very first sample an attack envelope is legitimately zero. That
     // is silence at the start of a note, not the end of the voice. Previously
@@ -1242,7 +1270,7 @@ class StreetArtFMProcessor extends AudioWorkletProcessor {
     const vibratoDepth = controls?.vibratoDepth ?? (patch.vibrato[0] + voice.chorus * .08 + voice.speed * .025)
       * bank.vibrato * bank.lfo1Depth;
     const vibrato = vibratoDepth
-      ? fastSin(TAU * patch.vibrato[1] * bank.lfo1Rate * time) * vibratoDepth / 12
+      ? fastSin(TAU * (voice.mappingTargets?.includes("movement") ? (patch.vibrato[1] || 5) : patch.vibrato[1]) * bank.lfo1Rate * time) * vibratoDepth / 12
       : 0;
     const timbreLfo = fastSin(TAU * patch.motion[0] * bank.lfo2Rate * time)
       * patch.motion[1] * bank.lfo2Depth;
@@ -1494,19 +1522,42 @@ class StreetArtFMProcessor extends AudioWorkletProcessor {
       voice.sends = mix?.sends;
       voice.stem = stemPorts && outputs[stemPorts.get(voice.role)];
       const controls = this.expression.get(voice.regionId);
-      if (!controls || voice.role === "drums" || voice.role === "percussion_texture") continue;
+      if (!controls) continue;
+      const mappedPan = controls.customMappingTargets?.includes("pan");
+      if (mappedPan || voice.hadMappedPan) {
+        const targetPan = mappedPan ? clamp(controls.pan * 2 - 1, -1, 1) : voice.initialPan * voice.panWidth;
+        voice.pan += (targetPan - voice.pan) * expressionSmoothing;
+        const angle = (voice.pan + 1) * Math.PI / 4;
+        voice.panLeft = fastCos(angle);
+        voice.panRight = fastSin(angle);
+        voice.hadMappedPan = mappedPan || Math.abs(voice.pan - targetPan) > .001;
+      }
+      if (voice.role === "drums") {
+        const previous = voice.mappingTargets || [];
+        voice.mappingTargets = controls.customMappingTargets || [];
+        if (previous.includes("brightness") || previous.includes("movement") || voice.mappingTargets.includes("brightness") || voice.mappingTargets.includes("movement")) {
+          voice.brightness += (controls.brightness - voice.brightness) * expressionSmoothing;
+          voice.speed += (controls.movement - voice.speed) * expressionSmoothing;
+          updatePitchedControls(voice);
+        }
+        continue;
+      }
+      voice.mappingTargets = controls.customMappingTargets || [];
+      if (voice.role === "percussion_texture" && !controls.customMappingTargets?.length && !voice.hadCustomMapping) continue;
+      voice.hadCustomMapping = Boolean(controls.customMappingTargets?.length);
+      const timbreSmoothing = voice.hadCustomMapping ? Math.min(1, left.length / (SAMPLE_RATE * .025)) : expressionSmoothing;
       const accent = voice.role === "bass" && voice.accentAt >= 0 ? .12 : 0;
       const brightness = clamp(controls.brightness + accent, 0, 1);
       const timbreChanged = brightness !== voice.brightness || controls.harmonicIntensity !== voice.harmonicIntensity
         || voice.saturation !== voice.harmonicIntensity || voice.texture !== voice.harmonicIntensity
         || controls.movement !== voice.speed || controls.chorus !== voice.chorus;
-      voice.brightness += (brightness - voice.brightness) * expressionSmoothing;
-      voice.harmonicIntensity += (controls.harmonicIntensity - voice.harmonicIntensity) * expressionSmoothing;
+      voice.brightness += (brightness - voice.brightness) * timbreSmoothing;
+      voice.harmonicIntensity += (controls.harmonicIntensity - voice.harmonicIntensity) * timbreSmoothing;
       voice.saturation = voice.texture = voice.harmonicIntensity;
-      voice.speed += (controls.movement - voice.speed) * expressionSmoothing;
-      voice.chorus += (controls.chorus - voice.chorus) * expressionSmoothing;
+      voice.speed += (controls.movement - voice.speed) * timbreSmoothing;
+      voice.chorus += (controls.chorus - voice.chorus) * timbreSmoothing;
       if (voice.pitchedControls && timbreChanged) updatePitchedControls(voice);
-      if (voice.fixedPan) continue;
+      if (voice.fixedPan || mappedPan || voice.hadMappedPan) continue;
       const pan = clamp(voice.initialPan + (controls.pan - voice.expressionPan) * 1.64, -.9, .9) * voice.panWidth;
       voice.pan += (pan - voice.pan) * expressionSmoothing;
       const angle = (voice.pan + 1) * Math.PI / 4;
@@ -1636,6 +1687,21 @@ class StreetArtFMProcessor extends AudioWorkletProcessor {
     }
     this.kickPeak = kickPeak < 1e-9 ? 0 : kickPeak;
     this.bassSidechainGain = 1 - bassSidechainGain < 1e-9 ? 1 : bassSidechainGain;
+    // Report existing synthesis controls, not an estimated extra filter.
+    if (this.frame >= (this.nextMappingReport ?? 0)) {
+      this.nextMappingReport = this.frame + SAMPLE_RATE / 8;
+      const regions = new Map();
+      for (const voice of this.voices) {
+        if (!voice.pitchedControls || voice.kind === "boundary" || voice.finished || !this.expression.has(voice.regionId)) continue;
+        const c = voice.pitchedControls;
+        regions.set(voice.regionId, { id: voice.regionId, role: voice.role,
+          cutoff: c.cutoff, drive: c.drive, index: c.colourIndex,
+          pan: voice.pan, reverb: voice.sends?.reverb, tremolo: voice.sends?.tremolo, isKick: voice.isKick,
+          vibrato: c.vibratoDepth, rate: (voice.patch.vibrato[1] || (voice.mappingTargets?.includes("movement") ? 5 : 0)) * voice.gemsBank.lfo1Rate,
+          attack: voice.hitDecay ? (voice.drumAttack ?? voice.patch.amp[0]) : voice.ampSettings[0], release: voice.hitDecay ? voice.hitDecay : voice.ampSettings[3], oneShot: Boolean(voice.hitDecay) });
+      }
+      this.port.postMessage({ type: "mapping-readouts", regions: [...regions.values()] });
+    }
     this.frame += left.length;
     return true;
   }
